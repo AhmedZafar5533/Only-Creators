@@ -1,324 +1,204 @@
-# Antigravity Studio (OnlyCreators)
+# Only Creators
 
-AI-powered YouTube analytics, sentiment analysis, video insights, and script generation
-with a React 19 frontend, Express backend, MongoDB, and the DeepSeek API.
+AI-powered YouTube analytics, comment sentiment analysis, audience and channel intelligence, competitor research, live trend discovery, and script generation built with a React 19 frontend, Express 5 backend, MongoDB, FastAPI microservices, and the DeepSeek API.
+
+## Core features
+
+- **Channel Analytics & Audience**: Tracks views, watch time, subscriber deltas, engagement breakdowns, top videos, country geography, and age/gender demographics via YouTube Data v3 and YouTube Analytics APIs (with synthetic demo data when YouTube is not connected).
+- **Video Deep-Dive & Comment Sentiment**: Classifies viewer comments (`POSITIVE`, `NEUTRAL`, `NEGATIVE`) through DeepSeek, summarizes sentiment distributions, fetches video transcripts, and maps timestamped comments onto video chapters.
+- **Channel Intelligence & Niche Competitors**: Detects channel niche, target audience, content pillars, and strengths/weaknesses, and samples up to five niche competitor channels (cached 24 hours in MongoDB) to generate Overlap, Demand, and Trend recommendations.
+- **Background Competitor Research**: Researches recommended video ideas asynchronously using a MongoDB-backed worker, YouTube discovery, web/Reddit search (SearXNG or Brave), and an internal page collector to produce source-linked gap reports.
+- **Live Trends**: Mines rising YouTube search topics aligned with the channel's niche pillars and scores opportunity velocity.
+- **AI Script Studio**: Multi-turn script writing workspace (`Auto`, `Ask only`, `Edit script`) grounded in the creator's saved channel intelligence, competitor research, and live factual web/image research with inline figures and cited sources.
+
+## Repository layout
+
+| Directory | Stack / Port | Role |
+| :--- | :--- | :--- |
+| [frontend/](frontend/) | React 19, Vite 7, Tailwind CSS 4, Recharts, Framer Motion (`5173`) | Single-page creator dashboard, Insights, Trends, Audience, Settings, and Script Studio UI. |
+| [backend/](backend/) | Node.js ESM, Express 5, Mongoose 9 (`5000`) | REST API gateway, dual-layer JWT & Google/YouTube OAuth, DeepSeek orchestration, and the background research worker ([workers/ideaResearchWorker.js](backend/workers/ideaResearchWorker.js)). |
+| [sentiment_service/](sentiment_service/) | Python, FastAPI, `youtube-transcript-api` (`8000`) | YouTube transcript microservice (`/transcript`, `/health`). Directory name is retained from earlier versions; sentiment now runs in `backend/`. |
+| [research_service/](research_service/) | Python, FastAPI, `aiohttp`, `trafilatura`, Playwright (`8001`) | Token-authenticated deterministic web page and image collector adapted from IntelRadar; loads no local AI models. |
+| [searxng/](searxng/) | SearXNG (`8080`) | Web, Reddit, and image search configuration (local Python launcher or Docker Compose). |
+| [IntelRadar-master/](IntelRadar-master/) | Next.js, FastAPI, Tauri | Unmodified upstream reference repository kept for attribution; not launched by Only Creators. |
 
 ## Sentiment analysis
 
-YouTube comments are classified through DeepSeek directly from the backend.
-Sentiment no longer uses RoBERTa, DistilBERT, PyTorch, Hugging Face, or keyword-rule
-fallbacks. The local model dependencies are commented out in
-[`sentiment_service/requirements.txt`](sentiment_service/requirements.txt).
+YouTube comments are classified through DeepSeek directly from [backend/services/sentimentService.js](backend/services/sentimentService.js). Sentiment no longer uses RoBERTa, DistilBERT, PyTorch, Hugging Face, or rule-based/lexicon fallbacks. The local model dependencies are commented out in [sentiment_service/requirements.txt](sentiment_service/requirements.txt), and the former `/analyze` and `/analyze-batch` endpoints in `sentiment_service/` have been removed.
 
-Results retain positive, neutral, and negative labels and summary percentages.
-The backend validates results by request ID, batches up to 25 comments per call,
-and shares and caches identical requests for five minutes. It reports failures
-instead of inventing neutral labels or confidence scores.
+Results retain `POSITIVE`, `NEUTRAL`, and `NEGATIVE` labels and summary percentages. The backend validates results by request-local ID, batches up to 25 comments per API call (up to 4 concurrent calls), and deduplicates and caches identical requests for five minutes. Missing credentials or upstream failures return HTTP `503` (`SENTIMENT_UNAVAILABLE`) instead of inventing neutral labels, confidence scores, or fallback data.
+
+## Prerequisites & environment setup
+
+Use **Node.js 22.12+**, **Python 3.10+**, and a running **MongoDB** instance.
+
+Environment templates:
+
+- [backend/.env.example](backend/.env.example): server port, MongoDB URI, JWT secret, Google OAuth & YouTube API credentials, DeepSeek API config, internal service URLs/tokens, and research limits (shared by the Express API and research worker).
+- [frontend/.env.example](frontend/.env.example): optional public `VITE_API_URL` when the backend is on a separate origin (leave blank locally to use Vite's `/api` proxy to `localhost:5000`).
+- [research_service/.env.example](research_service/.env.example): shared `RESEARCH_SERVICE_TOKEN` when running the collector standalone.
+- [searxng/.env.example](searxng/.env.example): `SEARXNG_SECRET` when running SearXNG with Docker Compose.
+
+Copy each needed template to `.env` in the same directory and fill in your values. Keep `RESEARCH_SERVICE_TOKEN` identical across `backend/.env` and `research_service/.env` (when using standalone collector startup). The transcript service in `sentiment_service/` needs no credentials or `.env` file (`PORT` defaults to `8000`).
+
+### Required backend credentials
+
+- `MONGODB_URI`, `JWT_SECRET`, `DEEPSEEK_API_KEY`, and `YOUTUBE_API_KEY` (plus `YOUTUBE_CLIENT_ID`, `YOUTUBE_CLIENT_SECRET`, `YOUTUBE_REDIRECT_URI` for Google/YouTube OAuth).
+- `DEEPSEEK_MODEL` is optional and defaults to `deepseek-flash` across sentiment, channel intelligence, competitor research, and Script Studio (`DEEPSEEK_API_URL` defaults to `https://api.deepseek.com/chat/completions`).
+- Credentials remain on the backend; DeepSeek API requests incur usage charges.
 
 ## Quick start
 
-Use Node.js 22.12+ and Python 3.10+.
+### 1. First-time dependency installation
 
-### Start backend services in separate terminals
+Install dependencies for the backend, frontend, transcript service, and local research services:
 
-After configuring the environment and installing dependencies, run from the
-project root in your Linux desktop terminal:
+```bash
+# Backend + local SearXNG / page collector virtual environments
+cd backend
+npm install
+cp .env.example .env
+# Populate backend/.env before continuing
+npm run research:setup
+
+# Python transcript service
+cd ../sentiment_service
+python3 -m venv venv
+source venv/bin/activate
+pip install -r requirements.txt
+
+# Frontend
+cd ../frontend
+npm install
+```
+
+### 2. Start all backend services (Linux desktop launcher)
+
+From the repository root, launch all five backend services in separate terminal windows (Konsole, GNOME Terminal, or xterm):
 
 ```bash
 ./start-backend.sh
 ```
 
-This opens five titled terminal windows: Express API, competitor research worker,
-SearXNG, page collector, and transcript service. Konsole, GNOME Terminal and xterm
-are supported; the launcher detects an installed terminal. Each window shows its
-own logs. Ctrl+C stops that window's service, then Enter closes the stopped window.
-Closing a service window also stops its service process group.
+The equivalent command from `backend/` is `npm run start:all`. Use `./start-backend.sh --dry-run` to inspect the terminal commands without launching.
 
-The equivalent command from `backend` is `npm run start:all`. Use
-`./start-backend.sh --dry-run` to inspect the terminal commands without launching.
-Stop old manually started services before the first use if you want each service
-in a new window. The launcher uses PID locks for services it manages and leaves
-existing listeners alone when their configured ports are already occupied.
+This opens five titled windows:
+1. **OnlyCreators · API** (`backend/index.js` on port `5000`)
+2. **OnlyCreators · Research worker** (`backend/workers/ideaResearchWorker.js`)
+3. **OnlyCreators · SearXNG** (port `8080`)
+4. **OnlyCreators · Page collector** (`research_service` on port `8001`)
+5. **OnlyCreators · Transcripts** (`sentiment_service/start.sh` on port `8000`)
 
-The frontend remains separate: `cd frontend && npm run dev`. MongoDB must already
-be available at your configured URI. For a fresh checkout, install backend and
-transcript dependencies and run `npm run research:setup` inside `backend` once.
+`Ctrl+C` stops a window's service, then `Enter` closes the window (closing a window also terminates its process group). The launcher uses PID locks in `backend/.runtime/` and leaves existing listeners alone if their configured ports are already occupied.
 
-Environment templates:
+### 3. Start the React frontend
 
-- [backend/.env.example](backend/.env.example): database, authentication, provider
-  credentials, service URLs, and research limits. The research worker uses this too.
-- [frontend/.env.example](frontend/.env.example): optional public backend URL.
-- [research_service/.env.example](research_service/.env.example): shared collector token.
-
-Copy each needed template to `.env` in the same directory and populate those files.
-Keep the research token identical in the backend and collector. The transcript
-service needs no credentials or environment file; `python main.py` defaults to port
-8000. To override that port, use `PORT=8000 python main.py` and update the backend
-service URLs to match.
-
-### Express backend
-
-```bash
-cd backend
-npm install
-cp .env.example .env
-# Fill in DeepSeek credentials and the application configuration in .env.
-npm start
-```
-
-Sentiment requires `DEEPSEEK_API_KEY`. The optional `DEEPSEEK_MODEL` defaults to
-`deepseek-flash` and applies to sentiment, insights, and script generation.
-Credentials stay in the backend. API requests incur DeepSeek usage charges.
-The backend runs on port 5000.
-
-### React frontend
+In another terminal:
 
 ```bash
 cd frontend
-npm install
 npm run dev
 ```
 
-Vite runs on port 5173.
+Vite runs on `http://localhost:5173`.
 
-### Python transcript service
+### Running services individually (manual mode)
 
-This service is needed for live transcripts, independently of sentiment analysis:
+If you prefer to start services one by one (or on non-desktop environments):
 
 ```bash
-cd sentiment_service
-python3 -m venv venv
-source venv/bin/activate
-pip install -r requirements.txt
-python main.py
+# Terminal 1: Express API (port 5000)
+cd backend && npm start
+
+# Terminal 2: Competitor research worker
+cd backend && npm run research:worker
+
+# Terminal 3: Local SearXNG + Python page collector (ports 8080 & 8001)
+cd backend && npm run research:services
+# Verify search, image search, and page extraction from another terminal:
+cd backend && npm run research:check
+
+# Terminal 4: Python transcript microservice (port 8000)
+cd sentiment_service && ./start.sh   # or: source venv/bin/activate && python main.py
+
+# Terminal 5: React frontend (port 5173)
+cd frontend && npm run dev
 ```
 
-It runs on port 8000. See [its README](sentiment_service/README.md) for endpoints.
+See [sentiment_service/README.md](sentiment_service/README.md), [research_service/README.md](research_service/README.md), and [searxng/README.md](searxng/README.md) (including the Docker Compose alternative for SearXNG and standalone collector instructions).
 
-### Competitor research
+## Competitor research & channel strategy
 
-For local web search without Docker, run `npm run research:setup` once in
-`backend`, then keep `npm run research:services` running in another terminal.
-This starts SearXNG and the page collector using `backend/.env`. Verify live web
-results, images and extraction with `npm run research:check`. See
-[the startup instructions](searxng/README.md). Express and the research worker
-remain separate processes.
+Configure web search and collector settings in `backend/.env`:
 
-Saved recommendations can be researched against competing YouTube videos and
-general web content. Insights shows progress and a sourced report covering public
-metrics, observed topics, viewer questions, supported gap hypotheses, and a
-suggested angle. Script Studio uses the saved report on generation and follow-up
-edits, with **Update with research** when findings arrive after a draft.
-
-Configure these backend settings:
-
-- `DEEPSEEK_API_KEY`, `YOUTUBE_API_KEY`, and `MONGODB_URI` are required.
-- `SEARXNG_URL` enables SearXNG web discovery, including Reddit thread searches.
-  See [local SearXNG setup](searxng/README.md) for the supplied Docker configuration.
-- `WEB_SEARCH_PROVIDER=auto` prefers configured SearXNG and falls back to Brave
-  when `BRAVE_SEARCH_API_KEY` is set. Modes `searxng`, `brave`, and `none` are also
-  supported. Without a configured provider, reports explicitly cover YouTube only.
+- `SEARXNG_URL=http://127.0.0.1:8080` enables SearXNG web, Reddit, and image discovery.
+- `WEB_SEARCH_PROVIDER=auto` prefers configured SearXNG and falls back to Brave when `BRAVE_SEARCH_API_KEY` is set. Modes `searxng`, `brave`, and `none` are also supported. Without a configured provider, reports cover YouTube only.
 - `RESEARCH_SERVICE_URL` defaults to `http://127.0.0.1:8001`.
-- `RESEARCH_SERVICE_TOKEN` must match the collector's token for web-page collection.
+- `RESEARCH_SERVICE_TOKEN` must match the collector's token for web-page and image collection.
 
-In additional terminals, start the [Python collector](research_service/README.md)
-and the research worker:
+### How competitor research works
 
-```bash
-cd backend
-npm run research:worker
-```
+- **Idea research**: Saved recommendations can be researched against competing YouTube videos and general web content. Insights shows live job progress and a sourced report covering public metrics, observed topics, viewer questions, supported gap hypotheses, and a suggested angle. Script Studio uses the saved report on generation and follow-up edits, offering **Update with research** when findings arrive after a draft.
+- **Metadata & evidence scope**: Competitor research does not fetch transcripts. It examines titles, descriptions, publication dates, durations, public views/likes/comment counts, and up to 20 top comments per selected video. Disabled comments and failed web requests produce explicit limitations. Opportunities require audience-question evidence and a metadata comparison across at least two channels; they are hypotheses, not proof that full videos omit a topic. Only DeepSeek performs AI inference.
+- **Channel strategy & niche competitors**: Discovers up to five niche competitor channels, examining up to six recent uploads per channel and ten top comments on each channel's two most viewed sampled uploads. Selection excludes the creator, checks topical and language matches, and uses public subscriber scale when known. Snapshots are stored per owner and channel in MongoDB and reused for 24 hours by default (`RESEARCH_FRESH_HOURS`). Demo channels do not generate live competitor samples. In **Insights → Niche competitor channels**, use **Find niche competitors** or **Refresh competitors** (`POST /api/youtube/channel-competitors/refresh` with `{ "intelligenceId": "..." }`).
+- **Web & Reddit discovery**: Web research includes a targeted Reddit query and reserves a page slot for an available thread. Only successfully collected page text supports report claims; search snippets do not establish comment contents. Cited community observations appear separately as anecdotal audience signals.
+- **Candidate ranking & defaults**: Idea research starts from saved channels' recent uploads plus one topical search, examining up to 48 unique candidates before selecting five (ranking by title relevance, format, total views, and average views per day, capped at two videos per channel). Initial research reuses sampled top comments from the channel baseline; refreshing fetches new comments. Web collection tries up to six ranked candidates for three successful pages. Defaults: automatically research the first three unique recommendations after a live channel analysis is saved (`RESEARCH_AUTO_COUNT=3`, set `0` for manual-only), up to 20 jobs per user per UTC day (`RESEARCH_DAILY_LIMIT=20`), and 24-hour freshness.
+- **Persistence & endpoints**: Jobs persist in MongoDB (`IdeaResearch`) and survive worker restarts via lease expiration. Exposed authenticated endpoints: `POST /api/idea-research`, `GET /api/idea-research`, `GET /api/idea-research/:id`, and `POST /api/idea-research/:id/refresh`.
 
-Competitor research does not fetch transcripts. It uses titles, descriptions,
-publication dates, durations, public views/likes/comment counts and up to 20 top
-comments per selected video. Disabled comments and failed web requests produce
-explicit limitations. Opportunities require audience-question evidence and a
-metadata comparison across at least two channels; they are hypotheses, not proof
-that full videos omit a topic. The transcript service remains available for the
-creator's own video features. Only DeepSeek performs AI inference.
+## Script Studio web references and images
 
-Channel strategy discovers up to five niche competitor channels, examining up to
-six recent uploads per channel and ten top comments on each channel's two most
-viewed sampled uploads. Selection excludes the creator, checks recent topical and
-language matches, and uses public subscriber scale as a ranking signal when known.
-Snapshots are stored per owner and channel in MongoDB and reused for 24 hours by
-default (`RESEARCH_FRESH_HOURS`). Their metadata patterns and viewer questions feed
-the master strategy and recommendations; no additional AI model is introduced.
+- **Channel context**: Script Studio and the idea script modal automatically supply the signed-in creator's saved channel analysis (niche, audience and voice, content pillars, strengths/weaknesses, growth advice, recommendations, sampled video performance/questions, saved trends, and a competitor overview). Linked ideas use their linked analysis; blank sessions use the user's latest completed analysis. Demo analysis is never presented as the creator's channel data. Analysis older than 24 hours is labeled for refresh.
+- **Live web & image search**: Uses the configured web search providers directly during generation and follow-up requests without waiting for a competitor research job. DeepSeek plans up to two factual-source queries and one SearXNG image query. Pure wording or pacing edits can skip searches; **Find sources** and **Find images** search explicitly without modifying the draft.
+- **Source & image filtering**: Source discovery ranks original research, institutional material, official documentation, and established publications ahead of commentary, trying up to six candidates for three sources from different domains (up to 6,000 characters retained per source). Image search inspects up to 60 candidates, filtering out known small raster images (under `800x450`), stock marketplaces, and unrelated logos. DeepSeek can embed up to four saved images inline under script headings with captions and source links; failed remote previews fall back through thumbnail URLs and the authenticated collector image proxy (`POST /api/youtube/script-studio/image`).
+- **Workspace & persistence**: Provides **Draft**, **Sources**, **Images**, and **Activity** tabs. References persist in local script history and server-side in MongoDB (`ScriptWebResearch`) with a 30-day expiry (up to 12 sources and 8 image candidates per session). Web collection has a 45-second budget before drafting (2-minute client timeout). Unsupported claims are instructed to carry `[CHECK SOURCE]` markers.
+- **Chat modes**: **Auto** classifies messages as questions, edits, or new scripts (answering questions in chat while leaving the draft untouched). **Ask only** and **Edit script** override automatic classification.
 
-In **Insights → Niche competitor channels**, use **Find niche competitors** for an
-older analysis or **Refresh competitors** to replace the saved sample. Re-analyze
-channel strategy to apply updated competitors to new recommendations. Discovery
-also runs automatically alongside a new live channel strategy analysis. Demo
-channels do not generate live competitor samples. The authenticated refresh endpoint
-is `POST /api/youtube/channel-competitors/refresh` with `{ "intelligenceId": "..." }`.
-No new environment variables are needed; discovery uses connected YouTube access
-or the existing YouTube API key.
+## Research logs and troubleshooting
 
-Web research includes a targeted Reddit query and reserves a page slot for an
-available thread. Only successfully collected page text supports report claims;
-search snippets do not establish comment contents. Cited community observations
-appear separately in the report and are treated as anecdotal audience signals.
+The backend and research worker emit `[research]` JSON log events containing request/job IDs, stage names, elapsed times, providers, queries, result counts, collection outcomes, HTTP status codes, and network error codes (credentials, headers, scripts, and full page bodies are redacted). Set `RESEARCH_LOGGING=0` to disable Node research logs.
 
-Defaults: automatically research the first three unique recommendations after a
-live channel analysis is saved, up to five videos and three web pages per idea,
-20 jobs per user per UTC day, and 24-hour report freshness. Remaining ideas and demo
-recommendations can be researched manually. Set `RESEARCH_AUTO_COUNT=0` for manual
-research only. Reanalyze an existing saved channel to trigger automatic research;
-merely reopening Insights never starts paid jobs.
+- Competitor job events appear in the **worker terminal**; interactive script events appear in the **Express backend terminal**.
+- Common errors:
+  - `ECONNREFUSED`: SearXNG or the Python collector is not reachable on its configured URL/port.
+  - Search HTTP `403`: verify SearXNG JSON output is enabled in [searxng/settings.yml](searxng/settings.yml).
+  - Collector HTTP `401`: ensure `RESEARCH_SERVICE_TOKEN` matches between `backend/.env` and the collector process.
+  - Empty image results: check enabled image engines in SearXNG.
+- Retries and timeouts: An empty SearXNG query gets one broader retry. Transient network errors, HTTP `429`, and `5xx` errors get one bounded retry before fallback/rescheduling. Each Node process caps active search requests at two. Query planning budgets are 8s in Script Studio and 12s in competitor discovery.
 
-Idea research starts from the saved channels' recent catalogue and adds one topic
-search to find relevant videos outside that set. If the baseline is unavailable,
-it falls back to topical discovery. It examines up to 48 unique candidates before
-selecting five. Ranking considers
-title relevance, format, total views and average views per day, with at most two
-videos per channel. No minimum view count is imposed on niche topics, and missing
-metrics receive no performance bonus. Refresh existing reports after changing
-the selection logic; saved reports retain their original competitor sample.
-Initial idea research can reuse sampled top comments from the channel baseline;
-refreshing an idea report fetches new comments. Web collection keeps up to six
-ranked candidates for three successful pages, replacing blocked first choices.
+## Validation & testing
 
-Research persists in MongoDB and runs independently of recommendation loading.
-Restarting the worker reclaims expired leases. Refresh retains the previous report.
-No in-memory substitute is used when the research database is unavailable.
-Provider usage is recorded per report; quotas and provider charges still apply.
-
-The feature exposes authenticated `/api/idea-research` create/list endpoints,
-`/api/idea-research/:id` for detail, and `/:id/refresh` for refresh.
-The imported IntelRadar app remains unchanged; selected deterministic collection
-patterns are adapted in `research_service/` with attribution.
-
-### Script Studio web references and images
-
-Script Studio and the idea script modal automatically use the signed-in creator's
-saved channel analysis for generation, questions, and follow-up edits. This includes
-niche, audience and voice, content pillars, strengths and weaknesses, growth advice,
-recommendations, sampled video performance and audience questions, saved niche trends,
-and a compact competitor overview. Linked ideas use their owner's linked analysis;
-blank sessions use the latest completed analysis owned by that user. Demo analysis
-is never presented as the creator's channel data.
-
-Each request reads the current saved analysis without rerunning channel analysis
-or fetching YouTube analytics. Selected fields and collection limits keep the context
-compact. The workspace shows which channel analysis was supplied and its date;
-analysis older than 24 hours is labeled for refresh. Run channel analysis in Insights
-to add or update this context. Missing data and database outages leave scripting
-available with a visible context status. Saved channel trends and AI interpretations
-are historical context, rather than live measurements or independently verified facts.
-
-Script Studio and the idea's script modal use the same configured web search
-providers directly during generation and follow-up requests. This does not require
-waiting for a competitor research job. Keep SearXNG and the Python page collector
-running; the Express backend performs script research, so restart it after updates.
-
-DeepSeek plans up to two focused factual-source queries and one SearXNG image
-query. New script generation always attempts a source query and, when SearXNG is
-configured, an image query even if the planner returns an empty plan. Pure wording
-or pacing edits can skip new searches. **Find sources** and **Find images** explicitly
-run the selected search while leaving the script unchanged. Discovery ranks topical
-original research, institutional material, official documentation and established
-publications ahead of commentary. Origin labels are heuristics, not verification;
-preprints are explicitly labeled without assuming peer review. Collection tries up
-to six candidate pages for three successful sources from different domains, retaining
-up to 6,000 characters per source. Search snippets are never promoted into factual
-evidence. Check important claims against the linked pages before recording.
-
-Image search considers up to 60 candidates and favors relevant originals, media
-archives and larger reported dimensions. Known small raster images (under 800 pixels
-wide or 450 pixels high), stock marketplaces and unrelated logos are excluded;
-unknown dimensions are labeled. During generation or editing, DeepSeek can select
-up to four saved images for specific script headings. These render as inline figures
-with captions, source links and uncropped images, without resolution labels. Both
-image views try original and thumbnail URLs, then an authenticated collector fallback
-for saved research images when remote loading fails. Restart the Express API and
-page collector after this update; no new environment variables are required.
-Copy and Markdown download include
-actual image embeds. Existing drafts can gain figures by choosing **Edit script** and
-asking to add relevant images; **Find images** only updates the candidate library.
-
-The workspace has **Draft**, **Sources**, **Images**, and **Activity** tabs. Sources
-shows collected excerpts and discovered links separately, so a failed page fetch
-does not hide successful search results. Images shows previews and original-page
-links, including a fallback when a remote preview fails. Activity lists completed
-search stages, queries, result counts and collection outcomes. Cited links are included in copied and exported
-Markdown. Image previews link to original pages and full images; image content and
-licensing are not independently verified, and no usage rights are inferred.
-
-References are saved with local script history. Full collected excerpts are also
-stored server-side per authenticated user and script session for later edits, with
-30-day expiry. Each session retains up to 12 sources and eight image candidates.
-Web collection has a 45-second budget before drafting; the client allows up to two
-minutes for the combined request. Provider failures are shown as limitations, and
-unsupported factual statements are instructed to carry `[CHECK SOURCE]` markers.
-Failed script generation preserves the existing draft rather than returning a
-pretend researched result. Script searches add provider usage independently of
-the competitor worker's daily job allowance.
-
-**Auto** classifies the latest message as a question, refinement or new-script
-request. Questions and critiques are answered only in chat; the server returns
-`script: null` and `scriptUpdated: false`, and the frontend preserves the draft.
-Explicit edits return a complete revised script. **Ask only** and **Edit script**
-override classification. If classification fails, the draft is protected and the
-request is handled as chat. On narrow screens, use **Draft & research** / **Chat**
-to switch panes. Enter sends a message; Shift+Enter adds a line break.
-
-### Research logs and troubleshooting
-
-The backend and research worker print `[research]` JSON events with request/job
-IDs, stage names, elapsed time, provider, query, result counts, collection outcomes,
-HTTP status and connection error codes. Collector logs show host, extraction mode,
-text length and elapsed time. Credentials, headers, full scripts and full page text
-are not logged. Set `RESEARCH_LOGGING=0` to disable Node research logs.
-
-Competitor job events appear in the **worker terminal**; interactive script events
-appear in the **Express backend terminal**. The Activity tab shows the latest
-completed script-research trace; it is not a live stream. Common failures:
-
-- `ECONNREFUSED`: the configured SearXNG or collector service is not reachable.
-- Search HTTP `403`: check SearXNG JSON output and instance access rules.
-- Collector HTTP `401`: check that backend and collector tokens match.
-- Empty image results: check the instance's enabled image engines.
-
-An empty SearXNG query gets one broader retry, removing restrictive site filters
-and excess keywords. Transient network errors, HTTP 429 and server errors get one
-bounded retry; longer Retry-After cooldowns go to provider fallback or worker
-rescheduling. Invalid credentials are not retried. Each Node process limits active
-search requests to two; automatic provider mode can still fall back to configured
-Brave search. The supplied SearXNG settings allow upstream engines six seconds
-instead of the default three; restart SearXNG to apply them. Logs distinguish
-`EMPTY_RESULTS`, `INVALID_RESPONSE`, `INVALID_JSON`, HTTP status and network errors,
-and include failed engine names with their reasons. A successful script response
-can still have unavailable research; check the research status and limitations.
-
-Query planning has a separate eight-second budget in Script Studio and twelve
-seconds for competitor discovery. Planner outages fall back to the saved topic.
-Interrupted script research retains already collected evidence as a partial result.
-
-Start SearXNG using [its setup guide](searxng/README.md) and the collector using
-[its setup guide](research_service/README.md), then restart the backend and worker
-after code or environment changes.
-
-## Validation
+Run the automated test suites:
 
 ```bash
+# Backend unit tests (mocked providers; no paid API calls)
 cd backend
 npm test
+
+# Backend tests including MongoDB integration tests
+TEST_MONGODB_URI=mongodb://127.0.0.1:27017 npm test
+
+# Python research collector unit tests (offline)
+cd ../research_service
+python -m unittest -v test_collectors
+
+# Frontend lint & production build
+cd ../frontend
+npm run lint
+npm run build
 ```
 
-Sentiment and research tests mock providers and do not make paid API calls.
-Run database integration tests against a disposable MongoDB server with
-`TEST_MONGODB_URI=mongodb://127.0.0.1:27017 npm test` from `backend/`.
-They create and drop an isolated `onlycreators_research_test_<pid>` database.
-Without that environment variable, database integration tests are skipped.
-Collector tests run separately as described above.
-For the mocked browser smoke test, start Vite on port 5174 and run
-`CHROME_BINARY=/path/to/chrome python frontend/tests/research_smoke.py`
-using a Python environment with Playwright installed. Omit `CHROME_BINARY`
-to use Playwright's installed Chromium. The smoke test blocks external requests
-and mocks all application API responses.
+For the mocked browser smoke test ([frontend/tests/research_smoke.py](frontend/tests/research_smoke.py)), start Vite on port `5174` (`npm run dev -- --port 5174`) and run from the repository root with Playwright installed:
 
-[COMPETITOR_RESEARCH_PLAN.md](COMPETITOR_RESEARCH_PLAN.md) records the design.
+```bash
+CHROME_BINARY=/path/to/chrome python frontend/tests/research_smoke.py
+```
 
-[ARCHITECTURE.md](ARCHITECTURE.md) contains the broader system design and an
-October 2026 migration note. Its older local-model sections are historical.
+Omit `CHROME_BINARY` to use Playwright's bundled Chromium. The smoke test blocks external network requests and mocks all application API responses.
+
+## Further documentation
+
+- [COMPETITOR_RESEARCH_PLAN.md](COMPETITOR_RESEARCH_PLAN.md): Design specification for the competitor research pipeline.
+- [sentiment_service/README.md](sentiment_service/README.md): Python YouTube transcript microservice details and demo export notes.
+- [research_service/README.md](research_service/README.md): Page and image collector setup, security boundaries, and IntelRadar attribution.
+- [searxng/README.md](searxng/README.md): Local and Docker SearXNG setup and search behavior.
+- [ARCHITECTURE.md](ARCHITECTURE.md): Earlier system architecture specification with an October 2026 DeepSeek migration note at the top (its local-model sentiment sections and legacy demo-channel references are historical).
